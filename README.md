@@ -148,6 +148,23 @@ parquet_result = download_weather_parquet(43.5336, -5.7257, "2026-10-01", "2026-
 df, metadata = fetch_hourly_weather(43.5336, -5.7257, "2026-10-01", "2026-10-31")
 ```
 
+## Running the Shiny Dashboard
+
+Launch the interactive Shiny for Python Express dashboard with:
+
+```bash
+uv run shiny run --reload app.py
+```
+
+### Dashboard Features
+
+- **Location & period sidebar**: Configure latitude, longitude, and start/end dates, click **Load data** to fetch from the Open-Meteo Archive API (reusing `.cache.sqlite`), switch between **Hourly** and **Daily** aggregation, inspect resolved grid metadata, and download the hourly CSV.
+- **Time Series tab**: Summary KPIs, dual Y-axis line chart for `temperature_2m`, `wind_speed_10m`, and `wind_gusts_10m` (with variable checkboxes and clickable legend toggles), grouped bar chart for `precipitation` and `rain`, and pressure time series (`pressure_msl` and `surface_pressure` with 1013.25 hPa reference line).
+- **Wind tab**: Wind KPIs, configurable polar **Wind rose** (`8` or `16` sectors, `wind_speed_10m` or `wind_gusts_10m`), and direction vs. speed scatter colored by temperature.
+- **Statistics tab**: Combined box plot + histogram distribution viewer for any variable and a descriptive statistics grid (circular vector mean used for wind direction).
+- **Data tab**: Filterable, sortable interactive data grid reflecting the selected aggregation with CSV export.
+- **Light / dark mode**: Toggle in the top-right navbar; both Bootstrap UI and Plotly charts adapt reactively.
+
 ## Running Tests
 
 ```bash

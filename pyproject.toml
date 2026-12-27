@@ -5,12 +5,16 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "faicons>=0.2.2",
     "numpy>=2.5.5",
     "openmeteo-requests>=1.7.6",
+    "playwright>=1.66.1",
+    "plotly>=7.3.0",
     "polars>=2.2.0",
     "requests-cache>=1.4.0",
     "retry-requests>=2.0.0",
     "shiny>=1.11.0",
+    "shinywidgets>=1.1.0",
 ]
 
 [project.scripts]
