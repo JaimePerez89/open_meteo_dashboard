@@ -19,11 +19,20 @@ from open_meteo.analytics import (
 WIND_ROSE_PALETTE: tuple[str, ...] = (
     "#93c5fd",  # 0-2 m/s
     "#38bdf8",  # 2-4 m/s
-    "#2dd4bf",  # 4-6 m/s
-    "#facc15",  # 6-8 m/s
-    "#fb923c",  # 8-10 m/s
+    "#14b8a6",  # 4-6 m/s
+    "#eab308",  # 6-8 m/s
+    "#f97316",  # 8-10 m/s
     "#dc2626",  # >= 10 m/s
 )
+
+# High-contrast cool-to-warm colorscale (avoids washed-out pale yellow on light cards)
+TEMP_SCATTER_COLORSCALE: list[list[float | str]] = [
+    [0.0, "#1e3a8a"],
+    [0.25, "#0284c7"],
+    [0.5, "#10b981"],
+    [0.75, "#f59e0b"],
+    [1.0, "#dc2626"],
+]
 
 TEMP_WIND_DASH: dict[str, str] = {
     "temperature_2m": "solid",
@@ -40,18 +49,44 @@ def _theme_tokens(dark_mode: bool) -> dict[str, str]:
             "template": "plotly_dark",
             "font_color": "#e2e8f0",
             "muted": "#94a3b8",
-            "grid": "rgba(148, 163, 184, 0.16)",
-            "line": "rgba(148, 163, 184, 0.35)",
-            "polar_bg": "rgba(30, 41, 59, 0.35)",
+            "grid": "rgba(148, 163, 184, 0.14)",
+            "line": "rgba(148, 163, 184, 0.30)",
+            "polar_bg": "rgba(15, 23, 42, 0.48)",
+            "label_bg": "rgba(30, 41, 59, 0.88)",
+            "label_border": "rgba(148, 163, 184, 0.25)",
+            "slider_bg": "rgba(15, 23, 42, 0.45)",
+            "slider_border": "rgba(148, 163, 184, 0.22)",
+            "precip_color": "#38bdf8",
+            "rain_color": "#818cf8",
+            "pressure_msl": "#2dd4bf",
+            "surface_pressure": "#fbbf24",
+            "wind_speed": "#60a5fa",
+            "wind_gusts": "#a78bfa",
+            "temp": "#f87171",
         }
     return {
         "template": "plotly_white",
-        "font_color": "#1e293b",
+        "font_color": "#0f172a",
         "muted": "#64748b",
-        "grid": "rgba(100, 116, 139, 0.15)",
-        "line": "rgba(100, 116, 139, 0.35)",
-        "polar_bg": "rgba(241, 245, 249, 0.6)",
+        "grid": "rgba(100, 116, 139, 0.14)",
+        "line": "rgba(100, 116, 139, 0.30)",
+        "polar_bg": "rgba(241, 245, 249, 0.72)",
+        "label_bg": "rgba(255, 255, 255, 0.90)",
+        "label_border": "rgba(100, 116, 139, 0.22)",
+        "slider_bg": "rgba(241, 245, 249, 0.70)",
+        "slider_border": "rgba(148, 163, 184, 0.35)",
+        "precip_color": "#7dd3fc",
+        "rain_color": "#0284c7",
+        "pressure_msl": "#0d9488",
+        "surface_pressure": "#d97706",
+        "wind_speed": "#2563eb",
+        "wind_gusts": "#7c3aed",
+        "temp": "#e05a47",
     }
+
+
+def _date_hover_format(granularity: Granularity) -> str:
+    return "%a, %b %d, %Y" if granularity == "daily" else "%a, %b %d, %Y · %H:%M"
 
 
 def _apply_base_layout(
@@ -145,12 +180,19 @@ def make_temp_wind_figure(
     has_wind = any(v in selected for v in ("wind_speed_10m", "wind_gusts_10m"))
 
     fig = make_subplots(specs=[[{"secondary_y": True}]])
+    series_colors = {
+        "temperature_2m": tokens["temp"],
+        "wind_speed_10m": tokens["wind_speed"],
+        "wind_gusts_10m": tokens["wind_gusts"],
+    }
 
     for var in selected:
         meta = get_variable_meta(var)
+        color = series_colors.get(var, meta.color)
         is_wind = var != "temperature_2m"
         dash = TEMP_WIND_DASH.get(var, "solid")
-        width = 2.2 if var == "temperature_2m" else (1.9 if var == "wind_speed_10m" else 1.5)
+        width = 2.1 if var == "temperature_2m" else (1.6 if var == "wind_speed_10m" else 1.25)
+        opacity = 0.96 if var == "temperature_2m" else (0.88 if var == "wind_speed_10m" else 0.72)
         if granularity == "daily" and var == "wind_gusts_10m":
             trace_name = "Max wind gusts (10m)"
         else:
@@ -162,8 +204,8 @@ def make_temp_wind_figure(
                 y=_float_values(df, var),
                 name=trace_name,
                 mode="lines",
-                line={"color": meta.color, "width": width, "dash": dash},
-                opacity=0.92 if var != "wind_gusts_10m" else 0.85,
+                line={"color": color, "width": width, "dash": dash},
+                opacity=opacity,
                 hovertemplate=f"<b>{trace_name}</b>: %{{y:.1f}} {meta.unit}<extra></extra>",
             ),
             secondary_y=is_wind and has_temp,
@@ -177,24 +219,34 @@ def make_temp_wind_figure(
         spikesnap="cursor",
         spikethickness=1,
         spikecolor=tokens["muted"],
-        rangeslider={"visible": True, "thickness": 0.06},
+        hoverformat=_date_hover_format(granularity),
+        rangeslider={
+            "visible": True,
+            "thickness": 0.065,
+            "bgcolor": tokens["slider_bg"],
+            "bordercolor": tokens["slider_border"],
+            "borderwidth": 1,
+        },
     )
 
     if has_temp:
         fig.update_yaxes(
             title_text="Temperature (°C)",
-            title_font={"color": get_variable_meta("temperature_2m").color},
+            title_font={"color": tokens["temp"]},
             gridcolor=tokens["grid"],
             linecolor=tokens["line"],
+            nticks=6,
             secondary_y=False,
         )
         if has_wind:
             fig.update_yaxes(
                 title_text="Wind (m/s)",
-                title_font={"color": get_variable_meta("wind_speed_10m").color},
+                title_font={"color": tokens["wind_speed"]},
                 showgrid=False,
                 linecolor=tokens["line"],
                 rangemode="tozero",
+                nticks=6,
+                tickformat=".0f",
                 secondary_y=True,
             )
         else:
@@ -202,15 +254,21 @@ def make_temp_wind_figure(
     else:
         fig.update_yaxes(
             title_text="Wind (m/s)",
-            title_font={"color": get_variable_meta("wind_speed_10m").color},
+            title_font={"color": tokens["wind_speed"]},
             gridcolor=tokens["grid"],
             linecolor=tokens["line"],
             rangemode="tozero",
+            nticks=6,
             secondary_y=False,
         )
         fig.update_yaxes(visible=False, secondary_y=True)
 
-    return _apply_base_layout(fig, dark_mode=dark_mode, legend_y=1.08)
+    return _apply_base_layout(
+        fig,
+        dark_mode=dark_mode,
+        margin={"l": 56, "r": 56, "t": 40, "b": 36},
+        legend_y=1.06,
+    )
 
 
 def make_precipitation_figure(
@@ -230,34 +288,47 @@ def make_precipitation_figure(
     tokens = _theme_tokens(dark_mode)
     dates = _date_values(df)
     fig = go.Figure()
+    bar_colors = {
+        "precipitation": tokens["precip_color"],
+        "rain": tokens["rain_color"],
+    }
 
     for col in cols:
         meta = get_variable_meta(col)
         label = f"{meta.label} ({'daily sum' if granularity == 'daily' else 'hourly'})"
+        is_rain = col == "rain"
         fig.add_trace(
             go.Bar(
                 x=dates,
                 y=_float_values(df, col),
                 name=meta.label,
-                marker_color=meta.color,
-                opacity=0.88 if col == "precipitation" else 0.95,
+                marker_color=bar_colors.get(col, meta.color),
+                marker_line_width=0,
+                opacity=0.95 if is_rain else (0.58 if dark_mode else 0.78),
                 hovertemplate=f"<b>{label}</b>: %{{y:.2f}} {meta.unit}<extra></extra>",
             )
         )
 
-    fig.update_layout(barmode="group", bargap=0.15)
-    fig.update_xaxes(gridcolor=tokens["grid"], linecolor=tokens["line"])
+    # Overlay mode reflects that rain is a subset of total precipitation and
+    # keeps bars twice as wide (much more legible on dark and dense hourly views).
+    fig.update_layout(barmode="overlay", bargap=0.06)
+    fig.update_xaxes(
+        gridcolor=tokens["grid"],
+        linecolor=tokens["line"],
+        hoverformat=_date_hover_format(granularity),
+    )
     fig.update_yaxes(
         title_text="Precipitation (mm)",
         gridcolor=tokens["grid"],
         linecolor=tokens["line"],
         rangemode="tozero",
+        nticks=6,
     )
 
     return _apply_base_layout(
         fig,
         dark_mode=dark_mode,
-        margin={"l": 56, "r": 24, "t": 44, "b": 44},
+        margin={"l": 56, "r": 24, "t": 40, "b": 40},
         legend_y=1.08,
     )
 
@@ -279,6 +350,10 @@ def make_pressure_figure(
     tokens = _theme_tokens(dark_mode)
     dates = _date_values(df)
     fig = go.Figure()
+    line_colors = {
+        "pressure_msl": tokens["pressure_msl"],
+        "surface_pressure": tokens["surface_pressure"],
+    }
 
     for col in cols:
         meta = get_variable_meta(col)
@@ -289,13 +364,28 @@ def make_pressure_figure(
                 name=meta.label,
                 mode="lines",
                 line={
-                    "color": meta.color,
-                    "width": 2.1 if col == "pressure_msl" else 1.8,
+                    "color": line_colors.get(col, meta.color),
+                    "width": 2.0 if col == "pressure_msl" else 1.7,
                     "dash": "solid" if col == "pressure_msl" else "dot",
                 },
                 hovertemplate=f"<b>{meta.label}</b>: %{{y:.1f}} {meta.unit}<extra></extra>",
             )
         )
+
+    # Place the 1013.25 hPa reference badge on whichever horizontal edge stays
+    # farthest from the curves so it never collides with plotted lines.
+    ref_col = cols[0]
+    ref_series = df[ref_col].cast(pl.Float64).drop_nulls().drop_nans()
+    if ref_series.len() >= 4:
+        edge_n = max(1, ref_series.len() // 5)
+        left_gap = abs(float(ref_series.head(edge_n).median()) - STANDARD_PRESSURE_HPA)
+        right_gap = abs(float(ref_series.tail(edge_n).median()) - STANDARD_PRESSURE_HPA)
+        use_left = left_gap >= right_gap
+        edge_med = float((ref_series.head(edge_n) if use_left else ref_series.tail(edge_n)).median())
+        above = edge_med < STANDARD_PRESSURE_HPA
+        ann_pos = f"{'top' if above else 'bottom'} {'left' if use_left else 'right'}"
+    else:
+        ann_pos = "bottom left"
 
     fig.add_hline(
         y=STANDARD_PRESSURE_HPA,
@@ -303,18 +393,26 @@ def make_pressure_figure(
         line_width=1,
         line_color=tokens["muted"],
         annotation_text="1013.25 hPa (std)",
-        annotation_position="top right",
+        annotation_position=ann_pos,
         annotation_font={"size": 10, "color": tokens["muted"]},
+        annotation_bgcolor=tokens["label_bg"],
+        annotation_bordercolor=tokens["label_border"],
+        annotation_borderwidth=1,
+        annotation_borderpad=3,
     )
 
-    fig.update_xaxes(gridcolor=tokens["grid"], linecolor=tokens["line"])
+    fig.update_xaxes(
+        gridcolor=tokens["grid"],
+        linecolor=tokens["line"],
+        hoverformat=_date_hover_format(granularity),
+    )
     y_title = "Mean pressure (hPa)" if granularity == "daily" else "Pressure (hPa)"
-    fig.update_yaxes(title_text=y_title, gridcolor=tokens["grid"], linecolor=tokens["line"])
+    fig.update_yaxes(title_text=y_title, gridcolor=tokens["grid"], linecolor=tokens["line"], nticks=6)
 
     return _apply_base_layout(
         fig,
         dark_mode=dark_mode,
-        margin={"l": 60, "r": 24, "t": 44, "b": 44},
+        margin={"l": 60, "r": 24, "t": 40, "b": 40},
         legend_y=1.08,
     )
 
@@ -368,10 +466,11 @@ def make_wind_rose_figure(
             "bgcolor": tokens["polar_bg"],
             "radialaxis": {
                 "ticksuffix": "%",
-                "angle": 45,
+                "angle": 135,
                 "tickfont": {"size": 10, "color": tokens["muted"]},
                 "gridcolor": tokens["grid"],
                 "linecolor": tokens["line"],
+                "showline": False,
             },
             "angularaxis": {
                 "direction": "clockwise",
@@ -387,14 +486,14 @@ def make_wind_rose_figure(
         fig,
         dark_mode=dark_mode,
         hovermode="closest",
-        margin={"l": 40, "r": 40, "t": 36, "b": 36},
+        margin={"l": 28, "r": 12, "t": 24, "b": 24},
     )
     # Place the legend vertically to the right of the polar plot so it never
     # collides with southern petals or angular tick labels at any card width.
     fig.update_layout(
         legend={
             "orientation": "v",
-            "x": 1.12,
+            "x": 1.07,
             "xanchor": "left",
             "y": 0.5,
             "yanchor": "middle",
@@ -437,18 +536,23 @@ def make_wind_scatter_figure(
     dirs = valid["wind_direction_10m"].cast(pl.Float64).to_list()
     speeds = valid[speed_col].cast(pl.Float64).to_list()
 
-    marker: dict[str, object] = {"size": 6, "opacity": 0.68}
+    marker: dict[str, object] = {"size": 6, "opacity": 0.78 if dark_mode else 0.72}
     if has_temp:
         marker.update(
             {
                 "color": valid["temperature_2m"].cast(pl.Float64).to_list(),
-                "colorscale": "RdYlBu_r",
+                "colorscale": TEMP_SCATTER_COLORSCALE,
                 "showscale": True,
-                "colorbar": {"title": "°C", "thickness": 12, "len": 0.8},
+                "colorbar": {
+                    "title": {"text": "°C", "side": "top"},
+                    "thickness": 12,
+                    "len": 0.84,
+                    "outlinewidth": 0,
+                },
             }
         )
     else:
-        marker["color"] = speed_meta.color
+        marker["color"] = tokens["wind_speed"]
 
     customdata = (
         np.column_stack([dates_str, valid["temperature_2m"].cast(pl.Float64).to_numpy()])
@@ -531,8 +635,8 @@ def make_distribution_figure(
         rows=2,
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.04,
-        row_heights=[0.24, 0.76],
+        vertical_spacing=0.06,
+        row_heights=[0.22, 0.78],
     )
 
     fig.add_trace(
@@ -555,7 +659,7 @@ def make_distribution_figure(
             name="Count",
             nbinsx=30,
             marker_color=meta.color,
-            opacity=0.82,
+            opacity=0.84,
             hovertemplate=f"Range: %{{x}}{unit_suffix}<br>Count: %{{y}}<extra></extra>",
         ),
         row=2,
@@ -564,27 +668,62 @@ def make_distribution_figure(
 
     mean_val = float(clean.mean())
     median_val = float(clean.median())
+    span = max(float(clean.max()) - float(clean.min()), 1e-9)
+    close_stats = abs(mean_val - median_val) < 0.14 * span
+    mean_on_right = mean_val >= median_val
+
     fig.add_vline(
         x=mean_val,
         row=2,
         col=1,
         line_dash="dash",
-        line_width=1.4,
+        line_width=1.5,
         line_color=tokens["font_color"],
-        annotation_text=f"Mean: {mean_val:.1f}",
-        annotation_position="top right",
-        annotation_font={"size": 10, "color": tokens["font_color"]},
     )
     fig.add_vline(
         x=median_val,
         row=2,
         col=1,
         line_dash="dot",
-        line_width=1.4,
+        line_width=1.5,
         line_color=tokens["muted"],
-        annotation_text=f"Median: {median_val:.1f}",
-        annotation_position="top left",
-        annotation_font={"size": 10, "color": tokens["muted"]},
+    )
+
+    # Explicit pill annotations anchored on opposite sides of their lines so
+    # Mean and Median never collide with each other or with tall histogram bars.
+    fig.add_annotation(
+        x=mean_val,
+        y=1.02 if (close_stats and mean_on_right) else 1.0,
+        xref="x2",
+        yref="y2 domain",
+        text=f"Mean: {mean_val:.1f}{unit_suffix}",
+        showarrow=False,
+        xanchor="left" if mean_on_right else "right",
+        yanchor="bottom",
+        xshift=6 if mean_on_right else -6,
+        yshift=2,
+        font={"size": 10.5, "color": tokens["font_color"]},
+        bgcolor=tokens["label_bg"],
+        bordercolor=tokens["label_border"],
+        borderwidth=1,
+        borderpad=3,
+    )
+    fig.add_annotation(
+        x=median_val,
+        y=1.02 if (close_stats and not mean_on_right) else 1.0,
+        xref="x2",
+        yref="y2 domain",
+        text=f"Median: {median_val:.1f}{unit_suffix}",
+        showarrow=False,
+        xanchor="right" if mean_on_right else "left",
+        yanchor="bottom",
+        xshift=-6 if mean_on_right else 6,
+        yshift=2,
+        font={"size": 10.5, "color": tokens["muted"]},
+        bgcolor=tokens["label_bg"],
+        bordercolor=tokens["label_border"],
+        borderwidth=1,
+        borderpad=3,
     )
 
     fig.update_yaxes(visible=False, row=1, col=1)
@@ -592,6 +731,7 @@ def make_distribution_figure(
         title_text="Hours",
         gridcolor=tokens["grid"],
         linecolor=tokens["line"],
+        nticks=6,
         row=2,
         col=1,
     )
@@ -608,5 +748,5 @@ def make_distribution_figure(
         dark_mode=dark_mode,
         show_legend=False,
         hovermode="closest",
-        margin={"l": 56, "r": 24, "t": 30, "b": 48},
+        margin={"l": 56, "r": 24, "t": 34, "b": 46},
     )

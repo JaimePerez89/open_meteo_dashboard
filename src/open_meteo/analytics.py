@@ -599,3 +599,40 @@ def format_display_df(df: pl.DataFrame) -> pl.DataFrame:
             exprs.append(pl.col(col))
 
     return df.select(exprs)
+
+
+GRID_COLUMN_LABELS: dict[str, str] = {
+    "date": "Date",
+    "temperature_2m": "Temp (°C)",
+    "relative_humidity_2m": "Humidity (%)",
+    "dew_point_2m": "Dew point (°C)",
+    "precipitation": "Precip (mm)",
+    "rain": "Rain (mm)",
+    "pressure_msl": "Pressure MSL (hPa)",
+    "surface_pressure": "Surface press. (hPa)",
+    "cloud_cover": "Cloud total (%)",
+    "cloud_cover_low": "Cloud low (%)",
+    "cloud_cover_mid": "Cloud mid (%)",
+    "cloud_cover_high": "Cloud high (%)",
+    "wind_speed_10m": "Wind speed (m/s)",
+    "wind_direction_10m": "Wind dir (°)",
+    "wind_gusts_10m": "Wind gusts (m/s)",
+}
+
+_CONSTANT_META_COLUMNS: frozenset[str] = frozenset({"lon", "lat", "elevacion"})
+
+
+def format_grid_df(df: pl.DataFrame) -> pl.DataFrame:
+    """Prepare weather observations for the Data explorer grid.
+
+    Drops constant location metadata columns already shown in the sidebar and
+    context bar, and replaces raw column identifiers with readable English
+    labels including units.
+    """
+    if df.is_empty():
+        return df
+
+    formatted = format_display_df(df)
+    keep_cols = [c for c in formatted.columns if c not in _CONSTANT_META_COLUMNS]
+    rename_map = {c: GRID_COLUMN_LABELS[c] for c in keep_cols if c in GRID_COLUMN_LABELS}
+    return formatted.select(keep_cols).rename(rename_map)

@@ -18,6 +18,7 @@ from open_meteo.analytics import (
     convert_wind_to_ms,
     degrees_to_cardinal,
     format_display_df,
+    format_grid_df,
 )
 from open_meteo.charts import (
     make_distribution_figure,
@@ -200,6 +201,18 @@ def test_format_display_df_rounds_and_formats_dates() -> None:
     assert ":" in formatted["date"][0]
 
 
+def test_format_grid_df_drops_constant_meta_and_uses_english_labels() -> None:
+    grid = format_grid_df(_sample_weather_df())
+    assert "elevacion" not in grid.columns
+    assert "lat" not in grid.columns
+    assert "lon" not in grid.columns
+    assert "Date" in grid.columns
+    assert "Temp (°C)" in grid.columns
+    assert "Wind speed (m/s)" in grid.columns
+    assert grid.schema["Date"] == pl.Utf8
+    assert format_grid_df(pl.DataFrame()).is_empty()
+
+
 def test_chart_builders_light_dark_and_empty() -> None:
     df = _sample_weather_df()
     empty = pl.DataFrame()
@@ -223,9 +236,11 @@ def test_chart_builders_light_dark_and_empty() -> None:
 
         fig_p = make_precipitation_figure(df, dark_mode=dark)
         assert len(fig_p.data) == 2
+        assert fig_p.layout.barmode == "overlay"
 
         fig_pr = make_pressure_figure(df, dark_mode=dark)
         assert len(fig_pr.data) == 2
+        assert len(fig_pr.layout.annotations) == 1
 
         fig_rose = make_wind_rose_figure(df, n_sectors=16, dark_mode=dark)
         assert len(fig_rose.data) == 6
@@ -239,6 +254,9 @@ def test_chart_builders_light_dark_and_empty() -> None:
 
         fig_dist = make_distribution_figure(df, variable="temperature_2m", dark_mode=dark)
         assert len(fig_dist.data) == 2
+        # Mean and Median pill annotations anchor on opposite sides to avoid overlap.
+        ann_anchors = {a.xanchor for a in fig_dist.layout.annotations}
+        assert ann_anchors == {"left", "right"}
 
         # Empty-state safety
         assert len(make_temp_wind_figure(empty, dark_mode=dark).layout.annotations) == 1
