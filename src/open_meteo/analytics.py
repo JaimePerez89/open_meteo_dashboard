@@ -24,6 +24,7 @@ class WeatherPayload:
     longitude: float
     start_date: str
     end_date: str
+    source: str | None = None
     error: str | None = None
 
 DEFAULT_LAT = 43.5336
@@ -52,8 +53,11 @@ CARDINAL_16: tuple[str, ...] = (
 
 CARDINAL_8: tuple[str, ...] = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
-WIND_SPEED_BINS: tuple[float, ...] = (0.0, 5.0, 10.0, 15.0, 25.0, 35.0)
-CALM_THRESHOLD_KMH = 2.0
+KMH_PER_MS = 3.6
+WIND_SPEED_COLUMNS: tuple[str, ...] = ("wind_speed_10m", "wind_gusts_10m")
+
+WIND_SPEED_BINS: tuple[float, ...] = (0.0, 2.0, 4.0, 6.0, 8.0, 10.0)
+CALM_THRESHOLD_MS = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,13 +107,13 @@ VARIABLE_META: dict[str, VariableMeta] = {
         "cloud_cover_high", "Cloud cover (high)", "%", "#cbd5e1", "mean", "cloud"
     ),
     "wind_speed_10m": VariableMeta(
-        "wind_speed_10m", "Wind speed (10m)", "km/h", "#2c7be5", "mean", "wind"
+        "wind_speed_10m", "Wind speed (10m)", "m/s", "#2c7be5", "mean", "wind"
     ),
     "wind_direction_10m": VariableMeta(
         "wind_direction_10m", "Wind direction (10m)", "°", "#14b8a6", "circular", "wind"
     ),
     "wind_gusts_10m": VariableMeta(
-        "wind_gusts_10m", "Wind gusts (10m)", "km/h", "#6f42c1", "max", "wind"
+        "wind_gusts_10m", "Wind gusts (10m)", "m/s", "#6f42c1", "max", "wind"
     ),
 }
 
@@ -134,6 +138,24 @@ def variable_choices(df: pl.DataFrame | None = None) -> dict[str, str]:
 def available_numeric_vars(df: pl.DataFrame) -> list[str]:
     """Return supported weather variable columns present in the frame."""
     return [c for c in HOURLY_VARIABLES if c in df.columns]
+
+
+def convert_wind_to_ms(
+    df: pl.DataFrame,
+    columns: Sequence[str] = WIND_SPEED_COLUMNS,
+) -> pl.DataFrame:
+    """Convert wind speed columns from km/h to m/s."""
+    if df.is_empty():
+        return df
+
+    exprs = [
+        (pl.col(col).cast(pl.Float64) / KMH_PER_MS).alias(col)
+        for col in columns
+        if col in df.columns
+    ]
+    if not exprs:
+        return df
+    return df.with_columns(exprs)
 
 
 def _circular_mean_expr(col_name: str) -> pl.Expr:
@@ -207,7 +229,134 @@ def _safe_stat(series: pl.Series, fn: str) -> float | None:
     return float(val) if val is not None else None
 
 
-def compute_kpis(df: pl.DataFrame) -> dict[str, float | int | str | None]:
+@dataclass(frozen=True, slots=True)
+class PrevailingWind:
+    """Prevailing (modal) wind direction and speed-weighted resultant stats."""
+
+    cardinal: str
+    sector_deg: float | None
+    frequency_pct: float | None
+    count: int
+    n_non_calm: int
+    vector_mean_deg: float | None
+    vector_mean_speed: float | None
+    persistence: float | None
+
+
+def compute_prevailing_wind(
+    df: pl.DataFrame,
+    *,
+    n_sectors: int = 16,
+    speed_col: str = "wind_speed_10m",
+    direction_col: str = "wind_direction_10m",
+    calm_threshold_ms: float = CALM_THRESHOLD_MS,
+) -> PrevailingWind:
+    """Compute prevailing wind direction using the WMO/AMS modal definition.
+
+    The prevailing direction is the most frequent compass sector excluding calm
+    hours (``speed < calm_threshold_ms``), where direction is physically
+    indeterminate. Also computes the speed-weighted resultant vector mean
+    direction, resultant speed, and wind persistence (``|V_res| / V_scalar``)
+    as a complementary transport metric (falling back to the unit-vector
+    circular mean if wind speed is unavailable).
+    """
+    if n_sectors not in (8, 16):
+        raise ValueError(f"n_sectors must be 8 or 16, got {n_sectors}.")
+
+    empty = PrevailingWind(
+        cardinal="—",
+        sector_deg=None,
+        frequency_pct=None,
+        count=0,
+        n_non_calm=0,
+        vector_mean_deg=None,
+        vector_mean_speed=None,
+        persistence=None,
+    )
+    if df.is_empty() or direction_col not in df.columns:
+        return empty
+
+    has_speed = speed_col in df.columns
+    if has_speed:
+        valid = df.select(
+            pl.col(speed_col).cast(pl.Float64).alias("speed"),
+            pl.col(direction_col).cast(pl.Float64).alias("direction_deg"),
+        ).drop_nulls().drop_nans()
+    else:
+        valid = df.select(
+            pl.col(direction_col).cast(pl.Float64).alias("direction_deg"),
+        ).drop_nulls().drop_nans()
+
+    if valid.is_empty():
+        return empty
+
+    # Complementary WMO resultant vector mean wind (over all valid observations)
+    dirs_rad = np.deg2rad(valid["direction_deg"].to_numpy() % 360.0)
+    if has_speed:
+        speeds = valid["speed"].to_numpy()
+        u_mean = float(np.mean(-speeds * np.sin(dirs_rad)))
+        v_mean = float(np.mean(-speeds * np.cos(dirs_rad)))
+        res_speed = float(np.hypot(u_mean, v_mean))
+        scalar_mean = float(np.mean(speeds))
+        vec_deg = (
+            float((np.rad2deg(np.arctan2(-u_mean, -v_mean)) + 360.0) % 360.0)
+            if res_speed > 0.0
+            else None
+        )
+        persistence = (res_speed / scalar_mean) if scalar_mean > 0.0 else 0.0
+        non_calm = valid.filter(pl.col("speed") >= calm_threshold_ms)
+    else:
+        sin_mean = float(np.mean(np.sin(dirs_rad)))
+        cos_mean = float(np.mean(np.cos(dirs_rad)))
+        r_len = float(np.hypot(sin_mean, cos_mean))
+        res_speed = None
+        vec_deg = (
+            float((np.rad2deg(np.arctan2(sin_mean, cos_mean)) + 360.0) % 360.0)
+            if r_len > 0.0
+            else None
+        )
+        persistence = r_len
+        non_calm = valid
+
+    n_non_calm = non_calm.height
+    if n_non_calm == 0:
+        return PrevailingWind(
+            cardinal="Calm",
+            sector_deg=None,
+            frequency_pct=0.0,
+            count=0,
+            n_non_calm=0,
+            vector_mean_deg=vec_deg,
+            vector_mean_speed=res_speed,
+            persistence=persistence,
+        )
+
+    labels = CARDINAL_8 if n_sectors == 8 else CARDINAL_16
+    step = 360.0 / n_sectors
+    nc_dirs = non_calm["direction_deg"].to_numpy() % 360.0
+    sector_idx = np.floor((nc_dirs + step / 2.0) / step).astype(int) % n_sectors
+    counts = np.bincount(sector_idx, minlength=n_sectors)
+    # Deterministic tie-breaking: np.argmax picks the lowest azimuth index.
+    best_idx = int(np.argmax(counts))
+    best_count = int(counts[best_idx])
+
+    return PrevailingWind(
+        cardinal=labels[best_idx],
+        sector_deg=best_idx * step,
+        frequency_pct=(best_count / n_non_calm) * 100.0,
+        count=best_count,
+        n_non_calm=n_non_calm,
+        vector_mean_deg=vec_deg,
+        vector_mean_speed=res_speed,
+        persistence=persistence,
+    )
+
+
+def compute_kpis(
+    df: pl.DataFrame,
+    *,
+    n_sectors: int = 16,
+) -> dict[str, float | int | str | None]:
     """Compute summary KPI values from the hourly weather DataFrame."""
     if df.is_empty():
         return {
@@ -225,6 +374,11 @@ def compute_kpis(df: pl.DataFrame) -> dict[str, float | int | str | None]:
             "pressure_max": None,
             "prevailing_deg": None,
             "prevailing_cardinal": "—",
+            "prevailing_pct": None,
+            "prevailing_count": 0,
+            "vector_mean_deg": None,
+            "vector_mean_speed": None,
+            "wind_persistence": None,
             "calm_pct": None,
         }
 
@@ -252,7 +406,7 @@ def compute_kpis(df: pl.DataFrame) -> dict[str, float | int | str | None]:
 
     if "wind_speed_10m" in df.columns:
         ws = df["wind_speed_10m"].cast(pl.Float64).drop_nulls().drop_nans()
-        kpis["calm_pct"] = float((ws < CALM_THRESHOLD_KMH).mean() * 100.0) if not ws.is_empty() else None
+        kpis["calm_pct"] = float((ws < CALM_THRESHOLD_MS).mean() * 100.0) if not ws.is_empty() else None
     else:
         kpis["calm_pct"] = None
 
@@ -264,14 +418,14 @@ def compute_kpis(df: pl.DataFrame) -> dict[str, float | int | str | None]:
     else:
         kpis["pressure_mean"] = kpis["pressure_min"] = kpis["pressure_max"] = None
 
-    if "wind_direction_10m" in df.columns:
-        valid_dir = df.select(_circular_mean_expr("wind_direction_10m").alias("deg"))["deg"][0]
-        deg = float(valid_dir) if valid_dir is not None and not np.isnan(valid_dir) else None
-        kpis["prevailing_deg"] = deg
-        kpis["prevailing_cardinal"] = degrees_to_cardinal(deg, sectors=16)
-    else:
-        kpis["prevailing_deg"] = None
-        kpis["prevailing_cardinal"] = "—"
+    prevailing = compute_prevailing_wind(df, n_sectors=n_sectors)
+    kpis["prevailing_deg"] = prevailing.sector_deg
+    kpis["prevailing_cardinal"] = prevailing.cardinal
+    kpis["prevailing_pct"] = prevailing.frequency_pct
+    kpis["prevailing_count"] = prevailing.count
+    kpis["vector_mean_deg"] = prevailing.vector_mean_deg
+    kpis["vector_mean_speed"] = prevailing.vector_mean_speed
+    kpis["wind_persistence"] = prevailing.persistence
 
     return kpis
 
@@ -340,9 +494,9 @@ def _format_speed_bin_labels(edges: Sequence[float]) -> list[str]:
     for idx in range(len(edges) - 1):
         low = int(edges[idx]) if edges[idx].is_integer() else edges[idx]
         high = int(edges[idx + 1]) if edges[idx + 1].is_integer() else edges[idx + 1]
-        labels.append(f"{low}–{high} km/h")
+        labels.append(f"{low}–{high} m/s")
     last = int(edges[-1]) if float(edges[-1]).is_integer() else edges[-1]
-    labels.append(f"≥ {last} km/h")
+    labels.append(f"≥ {last} m/s")
     return labels
 
 

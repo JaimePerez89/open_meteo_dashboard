@@ -34,8 +34,11 @@ def test_app_loads_and_renders_all_outputs() -> None:
         assert ts.is_ok
         assert "°C" in ts.get_output("kpi_temp").value
         assert "mm" in ts.get_output("kpi_precip").value
-        assert "km/h" in ts.get_output("kpi_wind").value
+        assert "m/s" in ts.get_output("kpi_wind").value
+        assert "m/s" in ts.get_output("kpi_wind_ctx").value
         assert "hPa" in ts.get_output("kpi_pressure").value
+        assert "m/s" in ts.get_output("wind_kpi_mean").value
+        assert "m/s" in ts.get_output("wind_kpi_gust").value
         assert ts.get_output("wind_kpi_dir").status == "ok"
         assert "%" in ts.get_output("wind_kpi_calm").value
         assert "hourly, 720 rows" in ts.get_output("data_header").value

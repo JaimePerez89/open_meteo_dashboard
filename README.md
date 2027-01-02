@@ -122,13 +122,13 @@ Each file contains these columns in order:
    - `cloud_cover_low`
    - `cloud_cover_mid`
    - `cloud_cover_high`
-   - `wind_speed_10m`
+   - `wind_speed_10m` (API default: `km/h`; converted to `m/s` in the dashboard)
    - `wind_direction_10m`
-   - `wind_gusts_10m`
+   - `wind_gusts_10m` (API default: `km/h`; converted to `m/s` in the dashboard)
 
 ### Caching and Retries
 
-HTTP requests use `requests-cache` (indefinite expiration by default, stored in `.cache.sqlite`) wrapped with `retry-requests` (5 retries with a `0.2` backoff factor). Both `data/` and `.cache.sqlite` are ignored by git.
+When `DATABASE_URL` is configured (for example, under Docker Compose), the dashboard stores downloaded hourly observations in **PostgreSQL** (`locations`, `hourly_weather`, and `fetched_dates` tables) and only requests missing date ranges from Open-Meteo. When `DATABASE_URL` is not set (such as local CLI usage), HTTP requests use `requests-cache` (indefinite expiration by default, stored in `.cache.sqlite`) wrapped with `retry-requests` (5 retries with a `0.2` backoff factor). Both `data/` and `.cache.sqlite` are ignored by git.
 
 ## Python API
 
@@ -160,10 +160,29 @@ uv run shiny run --reload app.py
 
 - **Location & period sidebar**: Configure latitude, longitude, and start/end dates, click **Load data** to fetch from the Open-Meteo Archive API (reusing `.cache.sqlite`), switch between **Hourly** and **Daily** aggregation, inspect resolved grid metadata, and download the hourly CSV.
 - **Time Series tab**: Summary KPIs, dual Y-axis line chart for `temperature_2m`, `wind_speed_10m`, and `wind_gusts_10m` (with variable checkboxes and clickable legend toggles), grouped bar chart for `precipitation` and `rain`, and pressure time series (`pressure_msl` and `surface_pressure` with 1013.25 hPa reference line).
-- **Wind tab**: Wind KPIs, configurable polar **Wind rose** (`8` or `16` sectors, `wind_speed_10m` or `wind_gusts_10m`), and direction vs. speed scatter colored by temperature.
+- **Wind tab**: Wind KPIs (prevailing direction uses the WMO/AMS modal sector excluding calm hours `< 0.5 m/s`, synced with the wind rose sector selector, with speed-weighted resultant vector mean and persistence shown as context), configurable polar **Wind rose** (`8` or `16` sectors, `wind_speed_10m` or `wind_gusts_10m`), and direction vs. speed scatter colored by temperature. All wind speeds and gusts in the dashboard (KPIs, charts, statistics, data grid, and CSV exports) are displayed in **m/s**.
 - **Statistics tab**: Combined box plot + histogram distribution viewer for any variable and a descriptive statistics grid (circular vector mean used for wind direction).
 - **Data tab**: Filterable, sortable interactive data grid reflecting the selected aggregation with CSV export.
 - **Light / dark mode**: Toggle in the top-right navbar; both Bootstrap UI and Plotly charts adapt reactively.
+
+## Running with Docker and PostgreSQL
+
+Build and start both the Shiny dashboard and a persistent PostgreSQL 17 database:
+
+```bash
+cp .env.example .env  # optional: customize credentials and ports
+docker compose up --build
+```
+
+Then open `http://localhost:8000` in your browser.
+
+How persistence works:
+
+- On first load for a location and date range, the app downloads the hourly series from the Open-Meteo Archive API and stores it in PostgreSQL (`locations`, `hourly_weather`, and `fetched_dates` tables, created automatically on first connection).
+- On subsequent requests (including across container restarts and browser sessions), the app reads cached dates directly from PostgreSQL and only calls Open-Meteo for missing contiguous date gaps.
+- Data is persisted in the named Docker volume `postgres_data`. Stop containers with `docker compose down` (keeps data) or `docker compose down -v` (removes the volume).
+
+The sidebar's **Source** field shows where the loaded dataset came from (`PostgreSQL`, `Open-Meteo API`, `PostgreSQL + API`, or `Open-Meteo / SQLite` when running locally without `DATABASE_URL`).
 
 ## Running Tests
 

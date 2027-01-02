@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import openmeteo_requests
 import polars as pl
+import requests
 import requests_cache
 from retry_requests import retry
 
@@ -63,13 +64,16 @@ def build_client(
     expire_after: int = -1,
     retries: int = 5,
     backoff_factor: float = 0.2,
+    use_cache: bool = True,
 ) -> openmeteo_requests.Client:
-    """Build an Open-Meteo client with HTTP caching and retry on error."""
-    cache_session = requests_cache.CachedSession(
-        str(cache_path), expire_after=expire_after
+    """Build an Open-Meteo client with optional HTTP caching and retry on error."""
+    base_session: requests.Session = (
+        requests_cache.CachedSession(str(cache_path), expire_after=expire_after)
+        if use_cache
+        else requests.Session()
     )
     retry_session = retry(
-        cache_session, retries=retries, backoff_factor=backoff_factor
+        base_session, retries=retries, backoff_factor=backoff_factor
     )
     return openmeteo_requests.Client(session=retry_session)
 

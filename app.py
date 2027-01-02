@@ -1,6 +1,7 @@
 # Interactive Open-Meteo weather dashboard built with Shiny for Python Express.
 
 import asyncio
+import logging
 from datetime import date
 
 import polars as pl
@@ -10,18 +11,21 @@ from shiny.express import input, render, ui
 from shiny.types import SilentException
 from shinywidgets import render_plotly
 
-from open_meteo import fetch_hourly_weather
+from open_meteo import fetch_hourly_weather_with_store
 from open_meteo.analytics import (
-    CALM_THRESHOLD_KMH,
+    CALM_THRESHOLD_MS,
     DEFAULT_END,
     DEFAULT_LAT,
     DEFAULT_LON,
     DEFAULT_START,
     Granularity,
+    PrevailingWind,
     WeatherPayload,
     aggregate_weather,
     compute_kpis,
+    compute_prevailing_wind,
     compute_summary_stats,
+    convert_wind_to_ms,
     format_display_df,
     variable_choices,
 )
@@ -33,6 +37,20 @@ from open_meteo.charts import (
     make_wind_rose_figure,
     make_wind_scatter_figure,
 )
+
+
+SOURCE_LABELS: dict[str, str] = {
+    "database": "PostgreSQL",
+    "api": "Open-Meteo API",
+    "api+database": "PostgreSQL + API",
+    "http_cache": "Open-Meteo / SQLite",
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 
 def _input_or(getter, default):
@@ -232,6 +250,11 @@ with ui.sidebar(title="Location & period", width=290, open="desktop"):
                         ui.span(f"{payload.df.height:,} hrs"),
                         class_="om-meta-row",
                     ),
+                    ui.div(
+                        ui.span("Source", class_="om-meta-label"),
+                        ui.span(SOURCE_LABELS.get(payload.source or "", "—")),
+                        class_="om-meta-row",
+                    ),
                     class_="om-meta-list",
                 ),
             ),
@@ -269,13 +292,14 @@ async def fetch_weather_task(
     end_date: str,
 ) -> WeatherPayload:
     try:
-        df, metadata = await asyncio.to_thread(
-            fetch_hourly_weather,
+        df, metadata, source = await asyncio.to_thread(
+            fetch_hourly_weather_with_store,
             latitude,
             longitude,
             start_date,
             end_date,
         )
+        df = convert_wind_to_ms(df)
         return WeatherPayload(
             df=df,
             metadata=metadata,
@@ -283,8 +307,10 @@ async def fetch_weather_task(
             longitude=longitude,
             start_date=start_date,
             end_date=end_date,
+            source=source,
         )
     except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to load weather data for (%s, %s).", latitude, longitude)
         return WeatherPayload(
             df=pl.DataFrame(),
             metadata=None,
@@ -342,6 +368,12 @@ def kpis() -> dict[str, float | int | str | None]:
 
 
 @reactive.calc
+def prevailing_wind() -> PrevailingWind:
+    sectors = int(_input_or(input.rose_sectors, "16"))
+    return compute_prevailing_wind(hourly_df(), n_sectors=sectors)
+
+
+@reactive.calc
 def is_dark_mode() -> bool:
     return _input_or(input.color_mode, "light") == "dark"
 
@@ -385,14 +417,14 @@ with ui.nav_panel("Time Series", icon=icon_svg("chart-line")):
 
             @render.text
             def kpi_wind():
-                return _fmt(kpis()["wind_mean"], 1, " km/h")
+                return _fmt(kpis()["wind_mean"], 1, " m/s")
 
             @render.text
             def kpi_wind_ctx():
                 k = kpis()
                 if k["gust_max"] is None:
                     return "No data"
-                return f"Max gust {_fmt(k['gust_max'], 1, ' km/h')}"
+                return f"Max gust {_fmt(k['gust_max'], 1, ' m/s')}"
 
         with ui.value_box(showcase=icon_svg("gauge-high"), theme="light"):
             "Mean sea-level pressure"
@@ -414,7 +446,7 @@ with ui.nav_panel("Time Series", icon=icon_svg("chart-line")):
                 ui.span("Temperature & wind time series")
                 with ui.tooltip(placement="right"):
                     icon_svg("circle-info", title="Dual axis info", a11y="sem")
-                    "Temperature (°C) is shown on the left axis and wind speed/gusts (km/h) on the right axis. Use the checkboxes or click legend items to toggle series."
+                    "Temperature (°C) is shown on the left axis and wind speed/gusts (m/s) on the right axis. Use the checkboxes or click legend items to toggle series."
             with ui.div(class_="om-series-bar"):
                 ui.input_checkbox_group(
                     "ts_variables",
@@ -476,7 +508,7 @@ with ui.nav_panel("Wind", icon=icon_svg("compass")):
 
             @render.text
             def wind_kpi_mean():
-                return _fmt(kpis()["wind_mean"], 1, " km/h")
+                return _fmt(kpis()["wind_mean"], 1, " m/s")
 
             @render.text
             def wind_kpi_mean_ctx():
@@ -488,21 +520,39 @@ with ui.nav_panel("Wind", icon=icon_svg("compass")):
 
             @render.text
             def wind_kpi_gust():
-                return _fmt(kpis()["gust_max"], 1, " km/h")
+                return _fmt(kpis()["gust_max"], 1, " m/s")
 
             "Maximum recorded hourly gust"
 
         with ui.value_box(showcase=icon_svg("compass"), theme="info"):
-            "Prevailing direction"
+            with ui.div(class_="d-inline-flex align-items-center gap-1"):
+                ui.span("Prevailing direction")
+                with ui.tooltip(placement="top"):
+                    icon_svg("circle-info", title="Prevailing wind method", a11y="sem")
+                    (
+                        "Most frequent compass sector (mode), excluding calm hours "
+                        f"(< {CALM_THRESHOLD_MS:.1f} m/s), per WMO/AMS convention and synced "
+                        "with the Wind rose sector selector. Vector mean is the speed-weighted "
+                        "resultant direction with persistence (|V_res| / V_mean)."
+                    )
 
             @render.text
             def wind_kpi_dir():
-                return str(kpis()["prevailing_cardinal"])
+                return prevailing_wind().cardinal
 
             @render.text
             def wind_kpi_dir_ctx():
-                deg = kpis()["prevailing_deg"]
-                return f"Vector mean {_fmt(deg, 0, '°')}" if deg is not None else "No data"
+                pw = prevailing_wind()
+                if pw.cardinal == "—":
+                    return "No data"
+                if pw.cardinal == "Calm":
+                    return f"All obs < {CALM_THRESHOLD_MS:.1f} m/s"
+                parts = [f"{_fmt(pw.frequency_pct, 1, '%')} of non-calm"]
+                if pw.vector_mean_deg is not None and pw.persistence is not None:
+                    parts.append(
+                        f"Vec {_fmt(pw.vector_mean_deg, 0, '°')} ({pw.persistence * 100:.0f}%)"
+                    )
+                return " · ".join(parts)
 
         with ui.value_box(showcase=icon_svg("leaf"), theme="light"):
             "Calm hours"
@@ -511,7 +561,7 @@ with ui.nav_panel("Wind", icon=icon_svg("compass")):
             def wind_kpi_calm():
                 return _fmt(kpis()["calm_pct"], 1, "%")
 
-            f"Wind speed < {CALM_THRESHOLD_KMH:.0f} km/h"
+            f"Wind speed < {CALM_THRESHOLD_MS:.1f} m/s"
 
     with ui.layout_columns(col_widths={"sm": (12,), "lg": (6, 6)}):
         with ui.card(full_screen=True):

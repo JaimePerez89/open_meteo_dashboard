@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+.env
+.env.*
+!.env.example
+.cache.sqlite
+.vscode
+.agents
+__pycache__
+*.py[oc]
+data/
+tests/
+Dockerfile
+docker-compose.yml
+.dockerignore

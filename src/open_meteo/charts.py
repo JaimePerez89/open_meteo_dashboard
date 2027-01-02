@@ -17,12 +17,12 @@ from open_meteo.analytics import (
 )
 
 WIND_ROSE_PALETTE: tuple[str, ...] = (
-    "#93c5fd",  # 0-5 km/h
-    "#38bdf8",  # 5-10 km/h
-    "#2dd4bf",  # 10-15 km/h
-    "#facc15",  # 15-25 km/h
-    "#fb923c",  # 25-35 km/h
-    "#dc2626",  # >= 35 km/h
+    "#93c5fd",  # 0-2 m/s
+    "#38bdf8",  # 2-4 m/s
+    "#2dd4bf",  # 4-6 m/s
+    "#facc15",  # 6-8 m/s
+    "#fb923c",  # 8-10 m/s
+    "#dc2626",  # >= 10 m/s
 )
 
 TEMP_WIND_DASH: dict[str, str] = {
@@ -190,7 +190,7 @@ def make_temp_wind_figure(
         )
         if has_wind:
             fig.update_yaxes(
-                title_text="Wind (km/h)",
+                title_text="Wind (m/s)",
                 title_font={"color": get_variable_meta("wind_speed_10m").color},
                 showgrid=False,
                 linecolor=tokens["line"],
@@ -201,7 +201,7 @@ def make_temp_wind_figure(
             fig.update_yaxes(visible=False, secondary_y=True)
     else:
         fig.update_yaxes(
-            title_text="Wind (km/h)",
+            title_text="Wind (m/s)",
             title_font={"color": get_variable_meta("wind_speed_10m").color},
             gridcolor=tokens["grid"],
             linecolor=tokens["line"],
@@ -381,16 +381,30 @@ def make_wind_rose_figure(
                 "tickfont": {"size": 11, "color": tokens["font_color"]},
             },
         },
-        legend_title_text=speed_meta.label,
     )
 
-    return _apply_base_layout(
+    fig = _apply_base_layout(
         fig,
         dark_mode=dark_mode,
         hovermode="closest",
-        margin={"l": 44, "r": 44, "t": 44, "b": 44},
-        legend_y=-0.02,
+        margin={"l": 40, "r": 40, "t": 36, "b": 36},
     )
+    # Place the legend vertically to the right of the polar plot so it never
+    # collides with southern petals or angular tick labels at any card width.
+    fig.update_layout(
+        legend={
+            "orientation": "v",
+            "x": 1.12,
+            "xanchor": "left",
+            "y": 0.5,
+            "yanchor": "middle",
+            "bgcolor": "rgba(0,0,0,0)",
+            "title": {"text": speed_meta.label, "side": "top"},
+            "itemclick": "toggle",
+            "itemdoubleclick": "toggleothers",
+        }
+    )
+    return fig
 
 
 def make_wind_scatter_figure(
